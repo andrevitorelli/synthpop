@@ -1,0 +1,34 @@
+# Logical name -> column name in the DES Y6 Gold files.
+#
+# UNVERIFIED. Every entry must be filled in from the actual schema of the files that
+# synthpop reads (local download or Data Lab `y6_gold`) before Milestone 3.
+# Module code must look names up here and never hardcode them.
+verified: false
+source: null                # record what the names were checked against (path/table + date)
+
+columns:
+  ra: null
+  dec: null
+  # Multi-epoch model-fit (BDF) fluxes and errors
+  flux_g: null
+  flux_r: null
+  flux_i: null
+  flux_z: null
+  flux_err_g: null
+  flux_err_r: null
+  flux_err_i: null
+  flux_err_z: null
+  # Extinction
+  ebv: null
+  # Classification / quality
+  star_galaxy: null
+  flags: null
+  # Photo-z
+  photoz: null              # DNF point estimate
+
+# Per-band extinction coefficients R_b, A_b = R_b · E(B−V). Fill in from the Y6 Gold paper/docs.
+extinction_coefficients:
+  g: null
+  r: null
+  i: null
+  z: null

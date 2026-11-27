@@ -1,0 +1,37 @@
+# synthpop default configuration.
+#
+# Bump `version` whenever cuts, slicing, smoothing or ranking change, and say so in the
+# commit message (CLAUDE.md: "no silent behaviour changes"). The config hash recorded in
+# product metadata is computed from the full parsed content of this file.
+#
+# Values marked PROVISIONAL are placeholders until they are checked against DES Y6 Gold
+# (Milestones 3-5).
+version: 1
+
+cosmology:
+  name: Planck18            # astropy.cosmology realization
+
+environment:
+  z_min: 0.1                # PROVISIONAL: lower edge of the first slice
+  z_max: 1.2                # PROVISIONAL: upper edge of the last slice
+  dz_slice: 0.1             # Δz, slice width used to define environment
+  r_smooth: 3.0             # R, comoving transverse smoothing scale [h^-1 Mpc]
+  nside: 2048               # HEALPix nside; θ_R(z≈1) ≈ 4-5 arcmin needs nside >= 2048
+
+selection:
+  mag_limit_i: 23.0         # PROVISIONAL: faint limit (dereddened AB); training cut AND sampling truncation
+  mag_bright_i: 16.0        # PROVISIONAL: bright limit (dereddened AB)
+  snr_min: 10.0             # PROVISIONAL: minimum S/N in every band used for training
+  tracer_mag_limit_i: 22.0  # PROVISIONAL: density-tracer selection (dereddened AB)
+
+model:
+  n_components: 30          # K
+  reg_covar: 1.0e-6         # added to covariance diagonals, in standardised units
+  max_iter: 500
+  n_init: 1
+  tol: 1.0e-3
+
+seeds:
+  subsample: 20261127
+  fit: 1
+  sample: 2

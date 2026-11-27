@@ -1,0 +1,249 @@
+"""Configuration loading, validation and hashing.
+
+The YAML file (``configs/default.yaml``) is parsed into frozen dataclasses. Unknown or
+missing keys and invalid values raise ``ConfigError``. The config hash is a SHA-256 of the
+canonical JSON form of the parsed config, so it is stable under YAML reformatting but
+changes with any value.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import types
+import typing
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+class ConfigError(ValueError):
+    """Raised when a configuration file is malformed or has invalid values."""
+
+
+@dataclass(frozen=True)
+class CosmologyConfig:
+    """Cosmology settings.
+
+    Attributes
+    ----------
+    name : str
+        Name of an ``astropy.cosmology`` realization (e.g. ``"Planck18"``).
+    """
+
+    name: str = "Planck18"
+
+
+@dataclass(frozen=True)
+class EnvironmentConfig:
+    """Settings that define the environment variable u′.
+
+    Attributes
+    ----------
+    z_min, z_max : float
+        Redshift range covered by the slices.
+    dz_slice : float
+        Δz, width of the redshift slices.
+    r_smooth : float
+        R, comoving transverse smoothing scale [h⁻¹ Mpc].
+    nside : int
+        HEALPix nside of the density maps (power of two).
+    """
+
+    z_min: float
+    z_max: float
+    dz_slice: float
+    r_smooth: float
+    nside: int
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.z_min < self.z_max:
+            raise ConfigError("environment: need 0 <= z_min < z_max")
+        if self.dz_slice <= 0.0 or self.dz_slice > self.z_max - self.z_min:
+            raise ConfigError("environment: need 0 < dz_slice <= z_max - z_min")
+        if self.r_smooth <= 0.0:
+            raise ConfigError("environment: r_smooth must be positive")
+        if self.nside < 1 or self.nside & (self.nside - 1):
+            raise ConfigError("environment: nside must be a positive power of two")
+
+
+@dataclass(frozen=True)
+class SelectionConfig:
+    """Galaxy selection cuts (dereddened AB magnitudes).
+
+    Attributes
+    ----------
+    mag_limit_i : float
+        Faint i-band limit of the training sample; sampling truncates at the same value.
+    mag_bright_i : float
+        Bright i-band limit of the training sample.
+    snr_min : float
+        Minimum signal-to-noise per band for training galaxies.
+    tracer_mag_limit_i : float
+        Faint i-band limit of the density-tracer sample.
+    """
+
+    mag_limit_i: float
+    mag_bright_i: float
+    snr_min: float
+    tracer_mag_limit_i: float
+
+    def __post_init__(self) -> None:
+        if self.mag_bright_i >= self.mag_limit_i:
+            raise ConfigError("selection: need mag_bright_i < mag_limit_i")
+        if self.snr_min <= 0.0:
+            raise ConfigError("selection: snr_min must be positive")
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    """Conditional GMM hyperparameters.
+
+    Attributes
+    ----------
+    n_components : int
+        K, number of mixture components.
+    reg_covar : float
+        Non-negative regularisation added to covariance diagonals (standardised units).
+    max_iter : int
+        Maximum EM iterations.
+    n_init : int
+        Number of EM initialisations.
+    tol : float
+        EM convergence tolerance.
+    """
+
+    n_components: int
+    reg_covar: float
+    max_iter: int
+    n_init: int
+    tol: float
+
+    def __post_init__(self) -> None:
+        if self.n_components < 1 or self.max_iter < 1 or self.n_init < 1:
+            raise ConfigError("model: n_components, max_iter and n_init must be >= 1")
+        if self.reg_covar < 0.0 or self.tol <= 0.0:
+            raise ConfigError("model: need reg_covar >= 0 and tol > 0")
+
+
+@dataclass(frozen=True)
+class SeedsConfig:
+    """Seeds for the explicit ``numpy.random.Generator`` objects used by each stage."""
+
+    subsample: int
+    fit: int
+    sample: int
+
+    def __post_init__(self) -> None:
+        if min(self.subsample, self.fit, self.sample) < 0:
+            raise ConfigError("seeds: must be non-negative integers")
+
+
+@dataclass(frozen=True)
+class Config:
+    """Full synthpop configuration.
+
+    Attributes
+    ----------
+    version : int
+        Config schema/behaviour version; bump on any change to cuts, slicing, smoothing
+        or ranking.
+    """
+
+    version: int
+    cosmology: CosmologyConfig
+    environment: EnvironmentConfig
+    selection: SelectionConfig
+    model: ModelConfig
+    seeds: SeedsConfig
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the config as a plain nested dict."""
+        return dataclasses.asdict(self)
+
+    @property
+    def hash(self) -> str:
+        """SHA-256 hex digest of the canonical JSON form of the config."""
+        blob = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(blob.encode()).hexdigest()
+
+    @property
+    def short_hash(self) -> str:
+        """First 12 hex characters of :attr:`hash`."""
+        return self.hash[:12]
+
+
+def _coerce(value: Any, typ: Any, where: str) -> Any:
+    """Check/convert a scalar YAML value against a dataclass field type."""
+    if typ is float:
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ConfigError(f"{where}: expected a number, got {value!r}")
+        return float(value)
+    if typ is int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ConfigError(f"{where}: expected an integer, got {value!r}")
+        return value
+    if typ is str:
+        if not isinstance(value, str):
+            raise ConfigError(f"{where}: expected a string, got {value!r}")
+        return value
+    raise TypeError(f"unsupported field type {typ!r}")  # programming error
+
+
+def _build(cls: type, data: Any, where: str) -> Any:
+    """Recursively build dataclass ``cls`` from a mapping, rejecting unknown keys."""
+    if not isinstance(data, dict):
+        raise ConfigError(f"{where}: expected a mapping, got {type(data).__name__}")
+    hints = typing.get_type_hints(cls)
+    fields = {f.name: f for f in dataclasses.fields(cls)}
+    unknown = set(data) - set(fields)
+    if unknown:
+        raise ConfigError(f"{where}: unknown key(s) {sorted(unknown)}")
+    kwargs: dict[str, Any] = {}
+    for name, field in fields.items():
+        sub = f"{where}.{name}" if where else name
+        if name not in data:
+            has_default = field.default is not dataclasses.MISSING
+            if has_default or field.default_factory is not dataclasses.MISSING:
+                continue
+            raise ConfigError(f"{sub}: missing required key")
+        typ = hints[name]
+        if dataclasses.is_dataclass(typ):
+            kwargs[name] = _build(typ, data[name], sub)
+        elif isinstance(typ, types.UnionType):
+            raise TypeError(f"unsupported union type for {sub}")
+        else:
+            kwargs[name] = _coerce(data[name], typ, sub)
+    return cls(**kwargs)
+
+
+def config_from_dict(data: dict[str, Any]) -> Config:
+    """Build and validate a :class:`Config` from a nested dict.
+
+    Raises
+    ------
+    ConfigError
+        On unknown/missing keys, wrong types or invalid values.
+    """
+    return _build(Config, data, "")
+
+
+def load_config(path: str | Path) -> Config:
+    """Load and validate a YAML configuration file.
+
+    Parameters
+    ----------
+    path : str or Path
+        Path to the YAML file (e.g. ``configs/default.yaml``).
+
+    Returns
+    -------
+    Config
+        The validated configuration.
+    """
+    with open(path) as fh:
+        data = yaml.safe_load(fh)
+    return config_from_dict(data)

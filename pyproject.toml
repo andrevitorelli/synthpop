@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "synthpop"
+version = "0.1.0"
+description = "Cheap empirical population synthesis of DES griz photometry conditioned on redshift and environment."
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "scikit-learn>=1.3",
+    "astropy>=5.3",
+    "healpy>=1.16",
+    "healsparse>=1.8",
+    "pandas>=2.0",
+    "pyarrow>=12",
+    "pyyaml>=6.0",
+    "matplotlib>=3.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4", "ruff>=0.5"]
+# Remote access to Y6 Gold through NOIRLab Data Lab (optional: data may be read from local files).
+datalab = ["astro-datalab"]
+flow = ["pzflow"]
+
+[project.scripts]
+synthpop = "synthpop.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# NPY002 forbids legacy np.random.* calls (CLAUDE.md: pass Generators explicitly).
+select = ["E", "F", "W", "I", "UP", "B", "NPY", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]  # allow Greek letters / unicode maths in docstrings
