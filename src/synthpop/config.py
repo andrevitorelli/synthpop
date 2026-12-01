@@ -80,22 +80,32 @@ class SelectionConfig:
         Faint i-band limit of the training sample; sampling truncates at the same value.
     mag_bright_i : float
         Bright i-band limit of the training sample.
-    snr_min : float
-        Minimum signal-to-noise per band for training galaxies.
+    snr_min_i : float
+        Minimum i-band signal-to-noise for training galaxies (the selection band).
+    snr_min_grz : float
+        Minimum signal-to-noise in each of g, r and z for training galaxies. Kept low so
+        that faint red galaxies at high z are not removed by their weak g-band flux.
     tracer_mag_limit_i : float
         Faint i-band limit of the density-tracer sample.
+    star_galaxy_min : int
+        Minimum value of the star/galaxy classifier (``star_galaxy`` column, DES EXT_MASH,
+        0 = most star-like … 4 = most galaxy-like) for an object to count as a galaxy.
     """
 
     mag_limit_i: float
     mag_bright_i: float
-    snr_min: float
+    snr_min_i: float
+    snr_min_grz: float
     tracer_mag_limit_i: float
+    star_galaxy_min: int
 
     def __post_init__(self) -> None:
         if self.mag_bright_i >= self.mag_limit_i:
             raise ConfigError("selection: need mag_bright_i < mag_limit_i")
-        if self.snr_min <= 0.0:
-            raise ConfigError("selection: snr_min must be positive")
+        if self.snr_min_i <= 0.0 or self.snr_min_grz <= 0.0:
+            raise ConfigError("selection: snr_min_i and snr_min_grz must be positive")
+        if not 0 <= self.star_galaxy_min <= 4:
+            raise ConfigError("selection: star_galaxy_min must be in [0, 4]")
 
 
 @dataclass(frozen=True)
@@ -247,3 +257,80 @@ def load_config(path: str | Path) -> Config:
     with open(path) as fh:
         data = yaml.safe_load(fh)
     return config_from_dict(data)
+
+
+REQUIRED_COLUMNS: tuple[str, ...] = (
+    "id", "ra", "dec", "photoz", "photoz_err", "ebv", "star_galaxy",
+    "flags_gold", "flags_foreground", "flags_footprint",
+    *(f"flux_{b}" for b in "griz"), *(f"flux_err_{b}" for b in "griz"),
+)  # fmt: skip
+"""Logical column names every input catalogue must provide."""
+
+
+@dataclass(frozen=True)
+class ColumnMap:
+    """Mapping from logical column names to the names used in a specific input file.
+
+    Attributes
+    ----------
+    group : str
+        HDF5 group holding the catalogue datasets.
+    columns : dict[str, str]
+        Logical name → file column name.
+    fluxes_dereddened : bool
+        Whether the ``flux_*`` columns are already corrected for Galactic extinction.
+    sentinels : dict[str, float]
+        Placeholder values marking missing measurements (``bad_value``, ``mag_floor``,
+        ``photoz_bad``).
+    extinction_coefficients : dict[str, float]
+        R_b = A_b / E(B−V) per band.
+    source : str
+        What the names were verified against.
+    """
+
+    group: str
+    columns: dict[str, str]
+    fluxes_dereddened: bool
+    sentinels: dict[str, float]
+    extinction_coefficients: dict[str, float]
+    source: str
+
+    def __getitem__(self, logical: str) -> str:
+        """File column name for a logical name."""
+        try:
+            return self.columns[logical]
+        except KeyError:
+            raise KeyError(f"no column mapped for logical name {logical!r}") from None
+
+
+def load_columns(path: str | Path) -> ColumnMap:
+    """Load ``configs/columns.yaml``.
+
+    Raises
+    ------
+    ConfigError
+        If the mapping is unverified, incomplete, or has null entries.
+    """
+    with open(path) as fh:
+        data = yaml.safe_load(fh)
+    if not data.get("verified", False):
+        raise ConfigError(f"{path}: column mapping is not verified against the input schema")
+    columns = data.get("columns") or {}
+    missing = [k for k in REQUIRED_COLUMNS if not columns.get(k)]
+    if missing:
+        raise ConfigError(f"{path}: missing or null column names for {missing}")
+    sentinels = {k: float(v) for k, v in (data.get("sentinels") or {}).items()}
+    for key in ("bad_value", "mag_floor", "photoz_bad"):
+        if key not in sentinels:
+            raise ConfigError(f"{path}: sentinels.{key} is required")
+    coeffs = data.get("extinction_coefficients") or {}
+    if any(coeffs.get(b) is None for b in "griz"):
+        raise ConfigError(f"{path}: extinction_coefficients needs g, r, i, z")
+    return ColumnMap(
+        group=str(data.get("group", "")),
+        columns={str(k): str(v) for k, v in columns.items() if v},
+        fluxes_dereddened=bool(data.get("fluxes_dereddened", False)),
+        sentinels=sentinels,
+        extinction_coefficients={b: float(coeffs[b]) for b in "griz"},
+        source=str(data.get("source", "")),
+    )

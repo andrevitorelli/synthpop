@@ -1,5 +1,5 @@
 # Data products: never committed (see CLAUDE.md)
-data/
+/data/
 
 # Python
 __pycache__/

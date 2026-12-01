@@ -6,7 +6,7 @@
 #
 # Values marked PROVISIONAL are placeholders until they are checked against DES Y6 Gold
 # (Milestones 3-5).
-version: 1
+version: 3                  # v2: added selection.star_galaxy_min; v3: S/N cut split into i and grz
 
 cosmology:
   name: Planck18            # astropy.cosmology realization
@@ -21,8 +21,10 @@ environment:
 selection:
   mag_limit_i: 23.0         # PROVISIONAL: faint limit (dereddened AB); training cut AND sampling truncation
   mag_bright_i: 16.0        # PROVISIONAL: bright limit (dereddened AB)
-  snr_min: 10.0             # PROVISIONAL: minimum S/N in every band used for training
+  snr_min_i: 10.0           # minimum i-band S/N for training galaxies
+  snr_min_grz: 3.0          # minimum S/N in each of g, r, z (low, to keep faint red high-z galaxies)
   tracer_mag_limit_i: 22.0  # PROVISIONAL: density-tracer selection (dereddened AB)
+  star_galaxy_min: 3        # PROVISIONAL: EXT_MASH >= 3 counts as a galaxy (0 star-like ... 4 galaxy-like)
 
 model:
   n_components: 30          # K

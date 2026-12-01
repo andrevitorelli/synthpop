@@ -11,13 +11,14 @@ dependencies = [
     "numpy>=1.24",
     "scipy>=1.10",
     "scikit-learn>=1.3",
-    "astropy>=5.3",
+    "astropy>=5.1",
     "healpy>=1.16",
     "healsparse>=1.8",
     "pandas>=2.0",
-    "pyarrow>=12",
+    "pyarrow>=11",
     "pyyaml>=6.0",
     "matplotlib>=3.7",
+    "h5py>=3.8",
 ]
 
 [project.optional-dependencies]
