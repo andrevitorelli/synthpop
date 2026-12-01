@@ -51,6 +51,8 @@ class EnvironmentConfig:
         R, comoving transverse smoothing scale [h⁻¹ Mpc].
     nside : int
         HEALPix nside of the density maps (power of two).
+    frac_min : float
+        Minimum smoothed unmasked fraction S[f_pix] for a pixel to have a valid δ_g / u′.
     """
 
     z_min: float
@@ -58,16 +60,22 @@ class EnvironmentConfig:
     dz_slice: float
     r_smooth: float
     nside: int
+    frac_min: float
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.z_min < self.z_max:
             raise ConfigError("environment: need 0 <= z_min < z_max")
         if self.dz_slice <= 0.0 or self.dz_slice > self.z_max - self.z_min:
             raise ConfigError("environment: need 0 < dz_slice <= z_max - z_min")
+        n_slices = (self.z_max - self.z_min) / self.dz_slice
+        if abs(n_slices - round(n_slices)) > 1e-6:
+            raise ConfigError("environment: (z_max - z_min) must be a multiple of dz_slice")
         if self.r_smooth <= 0.0:
             raise ConfigError("environment: r_smooth must be positive")
         if self.nside < 1 or self.nside & (self.nside - 1):
             raise ConfigError("environment: nside must be a positive power of two")
+        if not 0.0 < self.frac_min <= 1.0:
+            raise ConfigError("environment: frac_min must be in (0, 1]")
 
 
 @dataclass(frozen=True)

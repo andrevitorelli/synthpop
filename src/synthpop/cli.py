@@ -51,6 +51,22 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument(
                 "--max-rows", type=int, default=None, help="scan only the first N rows (testing)"
             )
+            p.add_argument(
+                "--output-columns", nargs="+", default=None,
+                help="logical columns to write (default: all read columns)",
+            )  # fmt: skip
+        if name == "density":
+            p.add_argument("--tracer", required=True, help="tracer sample parquet (from fetch)")
+            p.add_argument("--mask", required=True, help="binary healsparse footprint mask")
+            p.add_argument("--out", required=True, help="output env maps (.npz)")
+            p.add_argument(
+                "--frac", default=None,
+                help="f_pix cache (.npy): read if it exists, otherwise computed and written",
+            )  # fmt: skip
+            p.add_argument(
+                "--annotate", nargs=2, action="append", default=[], metavar=("IN", "OUT"),
+                help="add the env column (u') to a galaxy parquet; repeatable",
+            )  # fmt: skip
         if name == "sample":
             p.add_argument("--map", required=True, help="target density map (FITS)")
             p.add_argument("--galaxies", required=True, help="galaxy catalogue (parquet)")
@@ -142,6 +158,12 @@ def _fetch(args: argparse.Namespace) -> int:
         "mag_limit_i": cfg.selection.mag_limit_i,
         "caveats": CAVEATS,
     }
+    if args.output_columns:
+        unknown = set(args.output_columns) - set(cat)
+        if unknown:
+            raise SystemExit(f"--output-columns: not read: {sorted(unknown)}")
+        cat = {k: cat[k] for k in args.output_columns}
+        meta["output_columns"] = list(args.output_columns)
     meta_path = query.write_parquet_with_meta(cat, args.out, meta)
     print(
         f"scanned {stats.rows_scanned:,}  selected {stats.rows_selected:,}  "
@@ -150,11 +172,101 @@ def _fetch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _density(args: argparse.Namespace) -> int:
+    import pandas as pd
+    import yaml
+
+    from synthpop.config import load_config
+    from synthpop.cosmology import Cosmology
+    from synthpop.data import query
+    from synthpop.environment.density import slice_index, slice_overdensities
+    from synthpop.environment.rank import EnvMaps, rank_slices
+
+    cfg = load_config(args.config)
+    env_cfg = cfg.environment
+    cosmo = Cosmology(cfg.cosmology.name)
+    mask = Path(args.mask).resolve()
+
+    frac_path = Path(args.frac) if args.frac else None
+    if frac_path is not None and frac_path.exists():
+        frac = np.load(frac_path, allow_pickle=False)
+        if frac.size != 12 * env_cfg.nside**2:
+            raise SystemExit(f"{frac_path}: f_pix map has the wrong nside")
+        print(f"f_pix read from {frac_path}")
+    else:
+        frac = query.mask_fraction(mask, env_cfg.nside)
+        if frac_path is not None:
+            frac_path.parent.mkdir(parents=True, exist_ok=True)
+            np.save(frac_path, frac)
+        print(f"f_pix computed from {mask.name}: unmasked area "
+              f"{frac.sum() * 41252.96 / frac.size:.1f} deg^2")  # fmt: skip
+
+    tr = pd.read_parquet(args.tracer, columns=["ra", "dec", "photoz"])
+    ra, dec, z = (tr[c].to_numpy() for c in ("ra", "dec", "photoz"))
+    inside = query.mask_contains(mask, ra, dec)
+    print(f"tracers: {len(ra):,}, inside mask: {int(inside.sum()):,}")
+    edges, deltas = slice_overdensities(ra[inside], dec[inside], z[inside], frac, env_cfg, cosmo)
+    maps = EnvMaps.from_dense(edges, frac, deltas, rank_slices(deltas))
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    maps.save(out)
+
+    k = slice_index(z[inside], edges)
+    slices = []
+    for j in range(edges.size - 1):
+        d = maps.delta[j]
+        good = np.isfinite(d)
+        zmid = 0.5 * (edges[j] + edges[j + 1])
+        slices.append({
+            "z_range": [float(edges[j]), float(edges[j + 1])],
+            "theta_smooth_deg": float(cosmo.theta_smooth(zmid, env_cfg.r_smooth)),
+            "n_tracers": int((k == j).sum()),
+            "n_valid_pixels": int(good.sum()),
+            "delta_std": float(np.std(d[good])) if good.any() else None,
+        })  # fmt: skip
+    meta = {
+        "product": "environment maps (delta_g and u' per slice)",
+        "tracer": str(Path(args.tracer).resolve()),
+        "mask": str(mask),
+        "nside": env_cfg.nside,
+        "r_smooth_h-1Mpc": env_cfg.r_smooth,
+        "frac_min": env_cfg.frac_min,
+        "kernel": "Gaussian, sigma = theta_R(z_mid); normalised convolution S[n]/(nbar S[f]) - 1",
+        "rank": "area-weighted percentile over valid pixels per slice, u' = Phi^-1(u)",
+        "n_tracers_total": len(ra),
+        "n_tracers_inside_mask": int(inside.sum()),
+        "slices": slices,
+        "config": {"version": cfg.version, "hash": cfg.hash},
+        "code_git_sha": _git_sha(),
+    }
+    with open(out.with_name(out.stem + ".meta.yaml"), "w") as fh:
+        yaml.safe_dump(meta, fh, sort_keys=False)
+    print(f"env maps -> {out}")
+
+    for src, dst in args.annotate:
+        df = pd.read_parquet(src)
+        df["env"] = maps.lookup(df["ra"].to_numpy(), df["dec"].to_numpy(), df["photoz"].to_numpy())
+        src_meta_path = Path(src).with_name(Path(src).stem + ".meta.yaml")
+        src_meta = yaml.safe_load(src_meta_path.read_text()) if src_meta_path.exists() else {}
+        n_ok = int(np.isfinite(df["env"]).sum())
+        ann_meta = {
+            **src_meta,
+            "env": {"maps": str(out.resolve()), "maps_config_hash": cfg.hash,
+                    "n_with_env": n_ok, "n_without_env": len(df) - n_ok,
+                    "code_git_sha": _git_sha()},
+        }  # fmt: skip
+        query.write_parquet_with_meta({c: df[c].to_numpy() for c in df.columns}, dst, ann_meta)
+        print(f"annotated {src} -> {dst}: {n_ok:,} of {len(df):,} with env")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the ``synthpop`` console script."""
     args = build_parser().parse_args(argv)
     if args.command == "fetch":
         return _fetch(args)
+    if args.command == "density":
+        return _density(args)
     print(
         f"synthpop {args.command}: not implemented yet ({_STAGES[args.command]})", file=sys.stderr
     )

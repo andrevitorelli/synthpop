@@ -147,3 +147,55 @@ def write_parquet_with_meta(
     with open(meta_path, "w") as fh:
         yaml.safe_dump(meta, fh, sort_keys=False)
     return meta_path
+
+
+# --------------------------------------------------------------------------- binary masks
+def _mask_layout(path: str | Path) -> tuple[NDArray[np.int64], int, int]:
+    """Coverage pixels, nside_coverage and nside_sparse of a healsparse mask file."""
+    import healsparse as hsp
+
+    cov = hsp.HealSparseCoverage.read(str(path))
+    cov_pix = np.flatnonzero(cov.coverage_mask)
+    first = hsp.HealSparseMap.read(str(path), pixels=cov_pix[:1])
+    return cov_pix, int(cov.nside_coverage), int(first.nside_sparse)
+
+
+def mask_fraction(path: str | Path, nside: int) -> NDArray[np.float64]:
+    """Unmasked fraction f_pix (RING, at ``nside``) of a binary healsparse mask.
+
+    Reads the mask one coverage pixel at a time, so memory stays small even for
+    nside 131072 masks that cannot be loaded whole.
+    """
+    import healsparse as hsp
+
+    from synthpop.environment.density import accumulate_coverage, coverage_fraction_from_counts
+
+    cov_pix, _, nside_mask = _mask_layout(path)
+    counts = np.zeros(12 * nside**2)
+    for c in cov_pix:
+        m = hsp.HealSparseMap.read(str(path), pixels=[int(c)])
+        accumulate_coverage(counts, m.valid_pixels, nside_mask, nside)
+    return coverage_fraction_from_counts(counts, nside_mask, nside)
+
+
+def mask_contains(path: str | Path, ra: NDArray, dec: NDArray) -> NDArray[np.bool_]:
+    """Whether each position (ra, dec) [deg] lies in a valid pixel of a binary healsparse mask."""
+    import healpy as hp
+    import healsparse as hsp
+
+    cov_pix, nside_cov, nside_mask = _mask_layout(path)
+    pix = hp.ang2pix(nside_mask, np.asarray(ra), np.asarray(dec), nest=True, lonlat=True)
+    shift = 2 * (int(np.log2(nside_mask)) - int(np.log2(nside_cov)))
+    cov_of = pix >> shift
+    order = np.argsort(cov_of, kind="stable")
+    uniq, start = np.unique(cov_of[order], return_index=True)
+    stop = np.append(start[1:], order.size)
+    inside = np.zeros(pix.shape, dtype=bool)
+    have = set(cov_pix.tolist())
+    for c, a, b in zip(uniq, start, stop, strict=True):
+        if int(c) not in have:
+            continue
+        idx = order[a:b]
+        m = hsp.HealSparseMap.read(str(path), pixels=[int(c)])
+        inside[idx] = np.asarray(m.get_values_pix(pix[idx]), dtype=bool)
+    return inside

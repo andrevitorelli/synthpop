@@ -239,6 +239,9 @@ def test_cli_fetch_end_to_end(h5file, tmp_path):
     meta = yaml.safe_load((tmp_path / "out" / "train.meta.yaml").read_text())
     assert len(df) == meta["counts"]["rows_kept"] > 0
     assert (df["dec"] >= -40).all()
-    assert meta["config"]["version"] == 3 and len(meta["config"]["hash"]) == 64
+    assert (
+        meta["config"]["version"] == load_config(CONFIG).version
+        and len(meta["config"]["hash"]) == 64
+    )
     assert meta["mag_limit_i"] == 23.0 and meta["caveats"]
     assert set(df.columns) >= {"id", "ra", "dec", "photoz", "flux_i", "hpix_16384"}

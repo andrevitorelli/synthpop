@@ -6,7 +6,7 @@
 #
 # Values marked PROVISIONAL are placeholders until they are checked against DES Y6 Gold
 # (Milestones 3-5).
-version: 3                  # v2: added selection.star_galaxy_min; v3: S/N cut split into i and grz
+version: 4                  # v2: star_galaxy_min; v3: S/N cut split into i and grz; v4: environment.frac_min
 
 cosmology:
   name: Planck18            # astropy.cosmology realization
@@ -17,6 +17,9 @@ environment:
   dz_slice: 0.1             # Δz, slice width used to define environment
   r_smooth: 3.0             # R, comoving transverse smoothing scale [h^-1 Mpc]
   nside: 2048               # HEALPix nside; θ_R(z≈1) ≈ 4-5 arcmin needs nside >= 2048
+  frac_min: 0.5             # pixels need smoothed unmasked fraction S[f] >= frac_min for a valid u'
+  # Smoothing kernel: Gaussian with sigma = θ_R(z_mid) = r_smooth / D_M(z_mid), applied as a
+  # normalised convolution δ = S[n] / (n̄ S[f]) - 1 (see environment/density.py).
 
 selection:
   mag_limit_i: 23.0         # PROVISIONAL: faint limit (dereddened AB); training cut AND sampling truncation
