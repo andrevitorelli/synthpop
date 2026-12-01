@@ -45,6 +45,7 @@ def test_int_accepted_for_float(raw):
         ("environment", "dz_slice", -0.1),
         ("environment", "r_smooth", "3"),  # wrong type
         ("selection", "mag_bright_i", 30.0),  # brighter limit fainter than faint limit
+        ("selection", "fit_mag_limit_i", 22.5),  # fit sample must reach the sampling limit
         ("model", "n_components", 0),
         ("model", "n_components", True),  # bool is not an int here
     ],

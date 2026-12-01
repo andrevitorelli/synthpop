@@ -175,7 +175,7 @@ def test_training_cuts_are_applied(cmap, cfg):
     assert np.all(snr[m][:, [0, 1, 3]] >= sel.snr_min_grz)
     # the grz threshold is genuinely lower than the i threshold: such objects survive
     assert np.any(m & (snr[:, 0] < sel.snr_min_i))
-    assert np.all(mags[m, 2] <= cfg.selection.mag_limit_i)
+    assert np.all(mags[m, 2] <= cfg.selection.fit_mag_limit_i)
     assert np.all(mags[m, 2] > cfg.selection.mag_bright_i)
     z = cat["photoz"][m]
     assert np.all((z >= cfg.environment.z_min) & (z < cfg.environment.z_max))
@@ -184,7 +184,7 @@ def test_training_cuts_are_applied(cmap, cfg):
         clean.valid_photometry(cat, cmap) & clean.quality_mask(cat)
         & clean.galaxy_mask(cat, cfg.selection) & (snr[:, 2] >= cfg.selection.snr_min_i)
         & np.all(snr[:, [0, 1, 3]] >= cfg.selection.snr_min_grz, axis=1)
-        & (mags[:, 2] > cfg.selection.mag_bright_i) & (mags[:, 2] <= cfg.selection.mag_limit_i)
+        & (mags[:, 2] > cfg.selection.mag_bright_i) & (mags[:, 2] <= cfg.selection.fit_mag_limit_i)
         & (cat["photoz"] >= cfg.environment.z_min) & (cat["photoz"] < cfg.environment.z_max)
     )  # fmt: skip
     np.testing.assert_array_equal(m, expected)

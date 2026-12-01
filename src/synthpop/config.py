@@ -86,7 +86,12 @@ class SelectionConfig:
     Attributes
     ----------
     mag_limit_i : float
-        Faint i-band limit of the training sample; sampling truncates at the same value.
+        Faint i-band limit of the modelled population: sampling truncates here and
+        validation compares data and model brighter than this.
+    fit_mag_limit_i : float
+        Faint i-band limit of the sample the model is *fitted* on (≥ ``mag_limit_i``).
+        Fitting a little fainter than the sampling limit keeps the hard magnitude edge
+        outside the region that matters, which a Gaussian mixture cannot represent.
     mag_bright_i : float
         Bright i-band limit of the training sample.
     snr_min_i : float
@@ -102,6 +107,7 @@ class SelectionConfig:
     """
 
     mag_limit_i: float
+    fit_mag_limit_i: float
     mag_bright_i: float
     snr_min_i: float
     snr_min_grz: float
@@ -111,6 +117,8 @@ class SelectionConfig:
     def __post_init__(self) -> None:
         if self.mag_bright_i >= self.mag_limit_i:
             raise ConfigError("selection: need mag_bright_i < mag_limit_i")
+        if self.fit_mag_limit_i < self.mag_limit_i:
+            raise ConfigError("selection: need fit_mag_limit_i >= mag_limit_i")
         if self.snr_min_i <= 0.0 or self.snr_min_grz <= 0.0:
             raise ConfigError("selection: snr_min_i and snr_min_grz must be positive")
         if not 0 <= self.star_galaxy_min <= 4:

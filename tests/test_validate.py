@@ -28,7 +28,8 @@ def raw():
 # --------------------------------------------------------------------------- config v5
 def test_config_v5_lists(raw):
     cfg = config_from_dict(raw)
-    assert cfg.model.k_grid == (10, 20, 30, 45, 60)
+    assert cfg.model.k_grid == tuple(raw["model"]["k_grid"])
+    assert cfg.selection.fit_mag_limit_i >= cfg.selection.mag_limit_i
     assert isinstance(cfg.validation.red_cuts[0], RedCut)
     assert cfg.validation.red_cuts[-1].z_max == pytest.approx(1.2)
     assert len(cfg.hash) == 64  # tuples of dataclasses hash fine
@@ -161,7 +162,7 @@ def test_cli_fit_and_validate(tmp_path, raw):
     z = rng.uniform(0.1, 1.2, n)
     env = rng.normal(size=n)
     red = rng.random(n) < 0.2 + 0.1 * np.tanh(env)  # denser -> redder
-    m_i = rng.uniform(19.0, 22.9, n)
+    m_i = rng.uniform(19.0, 23.4, n)  # fit sample reaches past mag_limit_i = 23.0
     gr = np.where(red, 1.4, 0.6) + 0.1 * rng.normal(size=n)
     ri = np.where(red, 0.9, 0.4) * (0.5 + z) + 0.1 * rng.normal(size=n)
     iz = 0.3 + 0.3 * z + 0.05 * rng.normal(size=n)
@@ -196,3 +197,8 @@ def test_cli_fit_and_validate(tmp_path, raw):
     summary = yaml.safe_load((out / "summary.yaml").read_text())
     assert set(summary["regions"]) == {"train", "heldout"}
     assert len(summary["regions"]["heldout"]["mean_loglik_per_slice"]) == 11
+    # validation compares only the modelled population (m_i <= mag_limit_i)
+    assert summary["compared_population"]["mag_limit_i"] == 23.0
+    n_pop = int(np.sum((m_i <= 23.0) & np.isfinite(df["env"].to_numpy())))
+    n_used = sum(r["n_galaxies_used"] for r in summary["regions"].values())
+    assert n_used <= n_pop < n - 100

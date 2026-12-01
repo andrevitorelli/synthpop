@@ -344,7 +344,9 @@ def _fit(args: argparse.Namespace) -> int:
                         "fixed_k": args.k},
         "heldout_mean_joint_loglik": float(ll_ho),
         "mag_limit_i": cfg.selection.mag_limit_i, "mag_bright_i": cfg.selection.mag_bright_i,
-        "density": "p(y | c, detected): sample with the same i-band limits (rejection)",
+        "fit_mag_limit_i": cfg.selection.fit_mag_limit_i,
+        "density": ("fitted on mag_bright_i < m_i <= fit_mag_limit_i; sample with "
+                    "mag_bright_i < m_i <= mag_limit_i (rejection) to get p(y | c, detected)"),
         "config": {"version": cfg.version, "hash": cfg.hash},
         "code_git_sha": _git_sha(),
         "caveats": CAVEATS,
@@ -366,6 +368,10 @@ def _validate(args: argparse.Namespace) -> int:
     model = ConditionalGMM.load(args.model)
     d = _load_env_sample(args.data)
     held = _split(cfg, d)
+    # Compare only the modelled population: data brighter than mag_limit_i (the fit sample
+    # may extend to fit_mag_limit_i), against samples truncated at the same limits.
+    sel = cfg.selection
+    in_pop = (d["phot"][:, 0] > sel.mag_bright_i) & (d["phot"][:, 0] <= sel.mag_limit_i)
     edges = slice_edges(cfg.environment)
     z_fine = np.round(np.arange(cfg.environment.z_min, cfg.environment.z_max + 1e-9, 0.05), 10)
     mag_edges = np.linspace(cfg.selection.mag_bright_i, cfg.selection.mag_limit_i, 36)
@@ -376,11 +382,12 @@ def _validate(args: argparse.Namespace) -> int:
         "model": str(Path(args.model).resolve()),
         "data": str(Path(args.data).resolve()),
         "slices": [[float(a), float(b)] for a, b in itertools.pairwise(edges)],
+        "compared_population": {"mag_bright_i": sel.mag_bright_i, "mag_limit_i": sel.mag_limit_i},
         "config": {"version": cfg.version, "hash": cfg.hash},
         "code_git_sha": _git_sha(),
         "regions": {},
     }
-    for region, mask in (("train", ~held), ("heldout", held)):
+    for region, mask in (("train", ~held & in_pop), ("heldout", held & in_pop)):
         idx = np.flatnonzero(mask)
         if idx.size > args.max_rows:
             idx = np.sort(rng.choice(idx, args.max_rows, replace=False))

@@ -10,7 +10,7 @@ Cuts (all magnitudes are dereddened AB, from the ``flux_*`` columns with ZERO_PO
 - galaxy: star/galaxy classifier ≥ ``star_galaxy_min``;
 - signal-to-noise: F_i / σ_F,i ≥ ``snr_min_i`` and F_b / σ_F,b ≥ ``snr_min_grz`` for
   b ∈ {g, r, z};
-- magnitude: ``mag_bright_i`` < m_i ≤ ``mag_limit_i``;
+- magnitude: ``mag_bright_i`` < m_i ≤ ``fit_mag_limit_i`` (training/fit sample);
 - redshift: valid photo-z with ``z_min`` ≤ z < ``z_max``.
 """
 
@@ -79,7 +79,7 @@ def training_mask(
     ok &= snr_mask(cat, sel.snr_min_i, sel.snr_min_grz)
     with np.errstate(invalid="ignore"):
         m_i = flux_to_mag(cat["flux_i"])
-        ok &= (m_i > sel.mag_bright_i) & (m_i <= sel.mag_limit_i)
+        ok &= (m_i > sel.mag_bright_i) & (m_i <= sel.fit_mag_limit_i)
     return ok & photoz_mask(cat, cmap, env.z_min, env.z_max)
 
 

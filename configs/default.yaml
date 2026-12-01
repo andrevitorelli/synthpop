@@ -6,7 +6,7 @@
 #
 # Values marked PROVISIONAL are placeholders until they are checked against DES Y6 Gold
 # (Milestones 3-5).
-version: 5                  # v2 star_galaxy_min; v3 S/N split i/grz; v4 frac_min; v5 K grid, split, red cuts
+version: 6                  # v2 star_galaxy_min; v3 S/N i/grz; v4 frac_min; v5 K grid/split/red cuts; v6 fit_mag_limit_i, K grid 60-160
 
 cosmology:
   name: Planck18            # astropy.cosmology realization
@@ -22,7 +22,8 @@ environment:
   # normalised convolution δ = S[n] / (n̄ S[f]) - 1 (see environment/density.py).
 
 selection:
-  mag_limit_i: 23.0         # PROVISIONAL: faint limit (dereddened AB); training cut AND sampling truncation
+  mag_limit_i: 23.0         # faint limit of the modelled population (dereddened AB): sampling truncation
+  fit_mag_limit_i: 23.5     # faint limit of the fitted sample (> mag_limit_i keeps the hard edge out of range)
   mag_bright_i: 16.0        # PROVISIONAL: bright limit (dereddened AB)
   snr_min_i: 10.0           # minimum i-band S/N for training galaxies
   snr_min_grz: 3.0          # minimum S/N in each of g, r, z (low, to keep faint red high-z galaxies)
@@ -35,7 +36,7 @@ model:
   max_iter: 500
   n_init: 1
   tol: 1.0e-3
-  k_grid: [10, 20, 30, 45, 60]   # K chosen by BIC on the held-out set
+  k_grid: [60, 90, 120, 160]     # K chosen by BIC on the held-out set (v5 grid 10-60 picked its edge)
   n_select: 300000          # training rows per candidate fit during K selection
   n_fit: 2000000            # max training rows for the final fit
 
