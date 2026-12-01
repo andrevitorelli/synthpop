@@ -1,11 +1,12 @@
 """Command-line interface: ``synthpop fetch|density|fit|sample|validate``.
 
-``fetch`` is implemented (Milestone 3); the other stages arrive in later milestones.
+``fetch``, ``density``, ``fit`` and ``validate`` are implemented; ``sample`` is Milestone 6.
 """
 
 from __future__ import annotations
 
 import argparse
+import itertools
 import subprocess
 import sys
 from pathlib import Path
@@ -67,6 +68,17 @@ def build_parser() -> argparse.ArgumentParser:
                 "--annotate", nargs=2, action="append", default=[], metavar=("IN", "OUT"),
                 help="add the env column (u') to a galaxy parquet; repeatable",
             )  # fmt: skip
+        if name in ("fit", "validate"):
+            p.add_argument("--data", required=True, help="training parquet with an env column")
+        if name == "fit":
+            p.add_argument("--out", required=True, help="output model (.npz)")
+            p.add_argument("--k", type=int, default=None,
+                           help="fixed K (skips selection over model.k_grid)")  # fmt: skip
+        if name == "validate":
+            p.add_argument("--model", required=True, help="fitted model (.npz)")
+            p.add_argument("--out-dir", required=True, help="directory for figures + summary")
+            p.add_argument("--max-rows", type=int, default=500_000,
+                           help="max galaxies per region used for the plots")  # fmt: skip
         if name == "sample":
             p.add_argument("--map", required=True, help="target density map (FITS)")
             p.add_argument("--galaxies", required=True, help="galaxy catalogue (parquet)")
@@ -260,6 +272,156 @@ def _density(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_env_sample(path: str) -> dict[str, np.ndarray]:
+    """Read a training parquet with an env column; keep rows with finite u′."""
+    import pandas as pd
+
+    from synthpop.data import clean
+
+    df = pd.read_parquet(path)
+    if "env" not in df.columns:
+        raise SystemExit(f"{path}: no env column (run `synthpop density --annotate`)")
+    df = df[np.isfinite(df["env"].to_numpy())]
+    cat = {c: df[c].to_numpy() for c in df.columns}
+    z, phot = clean.to_cond_phot(cat)
+    return {"ra": cat["ra"], "dec": cat["dec"], "z": z, "env": cat["env"], "phot": phot,
+            "cond": np.column_stack([z, cat["env"]])}  # fmt: skip
+
+
+def _split(cfg, d: dict[str, np.ndarray]) -> np.ndarray:
+    from synthpop.validate import holdout_mask
+
+    v = cfg.validation
+    return holdout_mask(d["ra"], d["dec"], v.holdout_nside, v.holdout_fraction,
+                        np.random.default_rng(cfg.seeds.split))  # fmt: skip
+
+
+def _fit(args: argparse.Namespace) -> int:
+    import time
+
+    from synthpop.config import load_config
+    from synthpop.model.cgmm import ConditionalGMM, select_n_components
+
+    cfg = load_config(args.config)
+    m = cfg.model
+    d = _load_env_sample(args.data)
+    held = _split(cfg, d)
+    tr, ho = np.flatnonzero(~held), np.flatnonzero(held)
+    rng = np.random.default_rng(cfg.seeds.fit)
+    gmm_kw = {"reg_covar": m.reg_covar, "max_iter": m.max_iter, "n_init": m.n_init, "tol": m.tol}
+    print(f"galaxies with env: {len(held):,}  train {tr.size:,}  held-out {ho.size:,}")
+
+    bics: dict[int, float] = {}
+    if args.k is not None:
+        k_best = args.k
+    elif m.k_grid:
+        s_tr = rng.choice(tr, min(m.n_select, tr.size), replace=False)
+        s_ho = rng.choice(ho, min(m.n_select, ho.size), replace=False)
+        t0 = time.time()
+        k_best, bics = select_n_components(d["cond"][s_tr], d["phot"][s_tr], d["cond"][s_ho],
+                                           d["phot"][s_ho], m.k_grid, rng, **gmm_kw)  # fmt: skip
+        for k, b in bics.items():
+            print(f"  K={k:3d}  held-out BIC = {b:.6e}" + ("  <- best" if k == k_best else ""))
+        print(f"  K selection took {time.time() - t0:.0f} s")
+    else:
+        k_best = m.n_components
+
+    fit_idx = rng.choice(tr, min(m.n_fit, tr.size), replace=False)
+    t0 = time.time()
+    model = ConditionalGMM(n_components=k_best, **gmm_kw).fit(d["cond"][fit_idx],
+                                                              d["phot"][fit_idx], rng)  # fmt: skip
+    print(f"final fit K={k_best} on {fit_idx.size:,} galaxies in {time.time() - t0:.0f} s, "
+          f"converged={model.converged_}")  # fmt: skip
+    ll_ho = model.score(d["cond"][ho], d["phot"][ho])
+    meta = {
+        "data": str(Path(args.data).resolve()),
+        "n_train_region": int(tr.size), "n_heldout_region": int(ho.size),
+        "n_fit": int(fit_idx.size),
+        "split": {"holdout_nside": cfg.validation.holdout_nside,
+                  "holdout_fraction": cfg.validation.holdout_fraction, "seed": cfg.seeds.split},
+        "k_selection": {"k_grid": list(m.k_grid), "n_select": m.n_select,
+                        "heldout_bic": {int(k): float(b) for k, b in bics.items()},
+                        "fixed_k": args.k},
+        "heldout_mean_joint_loglik": float(ll_ho),
+        "mag_limit_i": cfg.selection.mag_limit_i, "mag_bright_i": cfg.selection.mag_bright_i,
+        "density": "p(y | c, detected): sample with the same i-band limits (rejection)",
+        "config": {"version": cfg.version, "hash": cfg.hash},
+        "code_git_sha": _git_sha(),
+        "caveats": CAVEATS,
+    }  # fmt: skip
+    meta_path = model.save(args.out, metadata=meta)
+    print(f"model -> {args.out} (+ {meta_path.name}); held-out mean log p(c,y) = {ll_ho:.4f}")
+    return 0
+
+
+def _validate(args: argparse.Namespace) -> int:
+    import yaml
+
+    from synthpop import validate as V
+    from synthpop.config import load_config
+    from synthpop.environment.density import slice_edges
+    from synthpop.model.cgmm import ConditionalGMM
+
+    cfg = load_config(args.config)
+    model = ConditionalGMM.load(args.model)
+    d = _load_env_sample(args.data)
+    held = _split(cfg, d)
+    edges = slice_edges(cfg.environment)
+    z_fine = np.round(np.arange(cfg.environment.z_min, cfg.environment.z_max + 1e-9, 0.05), 10)
+    mag_edges = np.linspace(cfg.selection.mag_bright_i, cfg.selection.mag_limit_i, 36)
+    out = Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(cfg.seeds.sample)
+    summary: dict = {
+        "model": str(Path(args.model).resolve()),
+        "data": str(Path(args.data).resolve()),
+        "slices": [[float(a), float(b)] for a, b in itertools.pairwise(edges)],
+        "config": {"version": cfg.version, "hash": cfg.hash},
+        "code_git_sha": _git_sha(),
+        "regions": {},
+    }
+    for region, mask in (("train", ~held), ("heldout", held)):
+        idx = np.flatnonzero(mask)
+        if idx.size > args.max_rows:
+            idx = np.sort(rng.choice(idx, args.max_rows, replace=False))
+        z, env, phot, cond = d["z"][idx], d["env"][idx], d["phot"][idx], d["cond"][idx]
+        sim = model.sample(cond, rng, mag_limit_i=cfg.selection.mag_limit_i,
+                           mag_bright_i=cfg.selection.mag_bright_i)  # fmt: skip
+        label = f"{region} region"
+        figs = {
+            "colour_gr_ri": V.fig_colour_colour(z, phot, sim, edges, (1, 2), label),
+            "colour_ri_iz": V.fig_colour_colour(z, phot, sim, edges, (2, 3), label),
+        }
+        pd_, pm_ = V.percentiles_vs_z(z, phot, z_fine), V.percentiles_vs_z(z, sim, z_fine)
+        figs["percentiles_vs_z"] = V.fig_percentiles_vs_z(0.5 * (z_fine[1:] + z_fine[:-1]),
+                                                          pd_, pm_, label)  # fmt: skip
+        cd, cm = (V.number_counts(p[:, 0], z, edges, mag_edges) for p in (phot, sim))
+        n_slice = np.array([(V.slice_index(z, edges) == j).sum() for j in range(edges.size - 1)])
+        figs["number_counts"] = V.fig_number_counts(cd, cm, mag_edges, edges, n_slice, label)
+        fd, nd = V.red_fraction_vs_env(phot, z, env, edges, cfg.validation.red_cuts)
+        fm, _ = V.red_fraction_vs_env(sim, z, env, edges, cfg.validation.red_cuts)
+        figs["red_fraction_vs_env"] = V.fig_red_fraction(fd, nd, fm, edges, label)
+        for name, fig in figs.items():
+            fig.savefig(out / f"{region}_{name}.png", dpi=130)
+            V.plt.close(fig)
+        ll = V.mean_loglik_per_slice(model, cond, phot, edges)
+        summary["regions"][region] = {
+            "n_galaxies_used": int(idx.size),
+            "mean_loglik_per_slice": [None if np.isnan(v) else float(v) for v in ll],
+            "red_fraction_data": np.round(fd, 4).tolist(),
+            "red_fraction_model": np.round(fm, 4).tolist(),
+            "red_fraction_n": nd.tolist(),
+            "median_colours_data": np.round(pd_[:, 1:, 1], 4).tolist(),
+            "median_colours_model": np.round(pm_[:, 1:, 1], 4).tolist(),
+        }  # fmt: skip
+        print(f"{region}: {idx.size:,} galaxies; mean log p(y|c) per slice: "
+              + " ".join(f"{v:.2f}" for v in ll))  # fmt: skip
+    with open(out / "summary.yaml", "w") as fh:
+        yaml.safe_dump(summary, fh, sort_keys=False)
+    print(f"figures + summary.yaml -> {out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the ``synthpop`` console script."""
     args = build_parser().parse_args(argv)
@@ -267,6 +429,10 @@ def main(argv: list[str] | None = None) -> int:
         return _fetch(args)
     if args.command == "density":
         return _density(args)
+    if args.command == "fit":
+        return _fit(args)
+    if args.command == "validate":
+        return _validate(args)
     print(
         f"synthpop {args.command}: not implemented yet ({_STAGES[args.command]})", file=sys.stderr
     )

@@ -6,7 +6,7 @@
 #
 # Values marked PROVISIONAL are placeholders until they are checked against DES Y6 Gold
 # (Milestones 3-5).
-version: 4                  # v2: star_galaxy_min; v3: S/N cut split into i and grz; v4: environment.frac_min
+version: 5                  # v2 star_galaxy_min; v3 S/N split i/grz; v4 frac_min; v5 K grid, split, red cuts
 
 cosmology:
   name: Planck18            # astropy.cosmology realization
@@ -35,8 +35,31 @@ model:
   max_iter: 500
   n_init: 1
   tol: 1.0e-3
+  k_grid: [10, 20, 30, 45, 60]   # K chosen by BIC on the held-out set
+  n_select: 300000          # training rows per candidate fit during K selection
+  n_fit: 2000000            # max training rows for the final fit
 
 seeds:
   subsample: 20261127
   fit: 1
   sample: 2
+  split: 3
+
+validation:
+  holdout_nside: 8          # spatial split: nside-8 superpixels (~54 deg^2 each) ...
+  holdout_fraction: 0.2     # ... held out with this probability
+  # Fixed red/blue cuts: red if colour > threshold + slope (m_i - 21), per redshift range
+  # (z below z_max, above the previous z_max). Thresholds = 70th percentile of the colour
+  # straddling the 4000 A break in the config-v3 training sample (2026-12-01).
+  red_cuts:
+    - {z_max: 0.2, colour: g_r, threshold: 0.676}
+    - {z_max: 0.3, colour: g_r, threshold: 0.920}
+    - {z_max: 0.4, colour: g_r, threshold: 0.923}
+    - {z_max: 0.5, colour: r_i, threshold: 0.410}
+    - {z_max: 0.6, colour: r_i, threshold: 0.513}
+    - {z_max: 0.7, colour: r_i, threshold: 0.720}
+    - {z_max: 0.8, colour: r_i, threshold: 0.900}
+    - {z_max: 0.9, colour: i_z, threshold: 0.451}
+    - {z_max: 1.0, colour: i_z, threshold: 0.507}
+    - {z_max: 1.1, colour: i_z, threshold: 0.645}
+    - {z_max: 1.2, colour: i_z, threshold: 0.721}

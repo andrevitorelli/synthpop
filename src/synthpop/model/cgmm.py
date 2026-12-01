@@ -555,3 +555,42 @@ class ConditionalGMM:
                 cond_names=tuple(str(s) for s in f["cond_names"]),
                 phot_names=tuple(str(s) for s in f["phot_names"]),
             )
+
+
+def select_n_components(
+    cond_train: ArrayLike,
+    phot_train: ArrayLike,
+    cond_test: ArrayLike,
+    phot_test: ArrayLike,
+    k_grid: tuple[int, ...] | list[int],
+    rng: np.random.Generator,
+    **gmm_kwargs: Any,
+) -> tuple[int, dict[int, float]]:
+    """Choose K by the BIC of each candidate model evaluated on a held-out set.
+
+    BIC_test(K) = −2 Σ_test log p(c, y) + n_parameters(K) · ln N_test.
+
+    Parameters
+    ----------
+    cond_train, phot_train : array_like
+        Training c = (z, u′) and y.
+    cond_test, phot_test : array_like
+        Held-out c and y (ideally a spatially separate region).
+    k_grid : sequence of int
+        Candidate K values.
+    rng : numpy.random.Generator
+        Randomness for the EM initialisations.
+    **gmm_kwargs
+        Passed to :class:`ConditionalGMM` (reg_covar, max_iter, n_init, tol, ...).
+
+    Returns
+    -------
+    best_k : int
+    bics : dict[int, float]
+        Held-out BIC per K.
+    """
+    bics: dict[int, float] = {}
+    for k in k_grid:
+        model = ConditionalGMM(n_components=int(k), **gmm_kwargs).fit(cond_train, phot_train, rng)
+        bics[int(k)] = model.bic(cond_test, phot_test)
+    return min(bics, key=bics.__getitem__), bics

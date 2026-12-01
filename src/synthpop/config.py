@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import itertools
 import json
 import types
 import typing
@@ -132,6 +133,14 @@ class ModelConfig:
         Number of EM initialisations.
     tol : float
         EM convergence tolerance.
+    k_grid : tuple of int
+        Candidate K values for selection by BIC on the held-out set. Empty → use
+        ``n_components``.
+    n_select : int
+        Training rows used for each candidate fit during K selection (same number of
+        held-out rows, or all of them if fewer, score the BIC).
+    n_fit : int
+        Maximum training rows for the final fit.
     """
 
     n_components: int
@@ -139,12 +148,19 @@ class ModelConfig:
     max_iter: int
     n_init: int
     tol: float
+    k_grid: tuple[int, ...]
+    n_select: int
+    n_fit: int
 
     def __post_init__(self) -> None:
         if self.n_components < 1 or self.max_iter < 1 or self.n_init < 1:
             raise ConfigError("model: n_components, max_iter and n_init must be >= 1")
         if self.reg_covar < 0.0 or self.tol <= 0.0:
             raise ConfigError("model: need reg_covar >= 0 and tol > 0")
+        if any(k < 1 for k in self.k_grid) or len(set(self.k_grid)) != len(self.k_grid):
+            raise ConfigError("model: k_grid entries must be distinct and >= 1")
+        if self.n_select < 1 or self.n_fit < 1:
+            raise ConfigError("model: n_select and n_fit must be >= 1")
 
 
 @dataclass(frozen=True)
@@ -154,10 +170,63 @@ class SeedsConfig:
     subsample: int
     fit: int
     sample: int
+    split: int
 
     def __post_init__(self) -> None:
-        if min(self.subsample, self.fit, self.sample) < 0:
+        if min(self.subsample, self.fit, self.sample, self.split) < 0:
             raise ConfigError("seeds: must be non-negative integers")
+
+
+COLOURS: tuple[str, ...] = ("g_r", "r_i", "i_z")
+"""Colour names usable in red/blue cuts (components 1-3 of y)."""
+
+RED_CUT_MAG_PIVOT = 21.0
+"""Pivot m_i of the colour–magnitude red cut: colour > threshold + slope (m_i − pivot)."""
+
+
+@dataclass(frozen=True)
+class RedCut:
+    """Red/blue split for redshifts below ``z_max`` (and above the previous cut's z_max).
+
+    A galaxy is red if colour > threshold + slope · (m_i − RED_CUT_MAG_PIVOT).
+    """
+
+    z_max: float
+    colour: str
+    threshold: float
+    slope: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.colour not in COLOURS:
+            raise ConfigError(f"validation.red_cuts: colour must be one of {COLOURS}")
+
+
+@dataclass(frozen=True)
+class ValidationConfig:
+    """Held-out split and validation settings.
+
+    Attributes
+    ----------
+    holdout_nside : int
+        HEALPix nside of the superpixels assigned to the held-out set (spatial split).
+    holdout_fraction : float
+        Probability that a superpixel is held out.
+    red_cuts : tuple of RedCut
+        Fixed red/blue cuts, ordered by increasing z_max.
+    """
+
+    holdout_nside: int
+    holdout_fraction: float
+    red_cuts: tuple[RedCut, ...]
+
+    def __post_init__(self) -> None:
+        if self.holdout_nside < 1 or self.holdout_nside & (self.holdout_nside - 1):
+            raise ConfigError("validation: holdout_nside must be a positive power of two")
+        if not 0.0 < self.holdout_fraction < 1.0:
+            raise ConfigError("validation: holdout_fraction must be in (0, 1)")
+        zs = [c.z_max for c in self.red_cuts]
+        if not zs or any(b <= a for a, b in itertools.pairwise(zs)):
+            raise ConfigError("validation: red_cuts must be non-empty with increasing z_max")
 
 
 @dataclass(frozen=True)
@@ -177,6 +246,7 @@ class Config:
     selection: SelectionConfig
     model: ModelConfig
     seeds: SeedsConfig
+    validation: ValidationConfig
 
     def to_dict(self) -> dict[str, Any]:
         """Return the config as a plain nested dict."""
@@ -229,7 +299,16 @@ def _build(cls: type, data: Any, where: str) -> Any:
                 continue
             raise ConfigError(f"{sub}: missing required key")
         typ = hints[name]
-        if dataclasses.is_dataclass(typ):
+        if typing.get_origin(typ) is tuple:
+            elem = typing.get_args(typ)[0]
+            if not isinstance(data[name], list):
+                raise ConfigError(f"{sub}: expected a list")
+            kwargs[name] = tuple(
+                _build(elem, v, f"{sub}[{i}]") if dataclasses.is_dataclass(elem)
+                else _coerce(v, elem, f"{sub}[{i}]")
+                for i, v in enumerate(data[name])
+            )  # fmt: skip
+        elif dataclasses.is_dataclass(typ):
             kwargs[name] = _build(typ, data[name], sub)
         elif isinstance(typ, types.UnionType):
             raise TypeError(f"unsupported union type for {sub}")
