@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "synthpop"
 version = "0.1.0"
 description = "Cheap empirical population synthesis of DES griz photometry conditioned on redshift and environment."
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.24",
