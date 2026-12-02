@@ -140,10 +140,10 @@ def _grid(n_panels: int, ncols: int = 4) -> tuple[Figure, NDArray]:
     return fig, axes
 
 
-def _legend_panel(ax, title: str) -> None:
+def _legend_panel(ax, title: str, labels: tuple[str, str] = ("DES data", "model")) -> None:
     ax.axis("off")
-    handles = [Line2D([], [], color=DATA_COLOUR, lw=2, ls="-", label="DES data"),
-               Line2D([], [], color=MODEL_COLOUR, lw=2, ls="--", label="model")]  # fmt: skip
+    handles = [Line2D([], [], color=DATA_COLOUR, lw=2, ls="-", label=labels[0]),
+               Line2D([], [], color=MODEL_COLOUR, lw=2, ls="--", label=labels[1])]  # fmt: skip
     ax.legend(handles=handles, loc="center", frameon=False, fontsize=10, labelcolor=TEXT)
     ax.text(0.5, 0.15, title, ha="center", va="center", fontsize=9, color=TEXT_2,
             transform=ax.transAxes, wrap=True)  # fmt: skip
@@ -163,10 +163,16 @@ def _mass_levels(h: NDArray, fractions: Sequence[float] = (0.95, 0.68)) -> list[
 
 def fig_colour_colour(
     z: ArrayLike, phot_data: NDArray, phot_model: NDArray, edges: NDArray[np.float64],
-    pair: tuple[int, int], title: str,
+    pair: tuple[int, int], title: str, z_model: ArrayLike | None = None,
+    labels: tuple[str, str] = ("DES data", "model"),
 ) -> Figure:  # fmt: skip
-    """68%/95% contours of data (solid) and model (dashed) in a colour–colour plane, per slice."""
+    """68%/95% contours of data (solid) and model (dashed) in a colour–colour plane, per slice.
+
+    ``z_model`` gives the model sample its own redshifts (independent catalogues); by default
+    the model sample is aligned with the data (drawn at the data's own c).
+    """
     k = slice_index(z, edges)
+    km = k if z_model is None else slice_index(z_model, edges)
     fig, axes = _grid(edges.size - 1)
     for j in range(edges.size - 1):
         ax = axes.flat[j]
@@ -177,8 +183,12 @@ def fig_colour_colour(
         x_lo, x_hi = np.percentile(phot_data[s, pair[0]], [0.5, 99.5])
         y_lo, y_hi = np.percentile(phot_data[s, pair[1]], [0.5, 99.5])
         bins = [np.linspace(x_lo, x_hi, 60), np.linspace(y_lo, y_hi, 60)]
-        for ph, colour, ls in ((phot_data, DATA_COLOUR, "-"), (phot_model, MODEL_COLOUR, "--")):
-            h, xe, ye = np.histogram2d(ph[s, pair[0]], ph[s, pair[1]], bins=bins)
+        sm = km == j
+        for ph, ss, colour, ls in ((phot_data, s, DATA_COLOUR, "-"),
+                                   (phot_model, sm, MODEL_COLOUR, "--")):  # fmt: skip
+            if ss.sum() < 100:
+                continue
+            h, xe, ye = np.histogram2d(ph[ss, pair[0]], ph[ss, pair[1]], bins=bins)
             xc, yc = 0.5 * (xe[1:] + xe[:-1]), 0.5 * (ye[1:] + ye[:-1])
             ax.contour(xc, yc, h.T, levels=_mass_levels(h), colors=colour, linestyles=ls,
                        linewidths=1.5)  # fmt: skip
@@ -187,19 +197,20 @@ def fig_colour_colour(
         _slice_title(ax, edges[j], edges[j + 1], int(s.sum()))
     for ax in axes.flat[edges.size - 1 :]:
         ax.axis("off")
-    _legend_panel(axes.flat[edges.size - 1], title + "\ncontours enclose 68% and 95%")
+    _legend_panel(axes.flat[edges.size - 1], title + "\ncontours enclose 68% and 95%", labels)
     fig.tight_layout()
     return fig
 
 
 def fig_percentiles_vs_z(
-    z_centres: NDArray, pct_data: NDArray, pct_model: NDArray, title: str
-) -> Figure:
+    z_centres: NDArray, pct_data: NDArray, pct_model: NDArray, title: str,
+    labels: tuple[str, str] = ("DES data", "model"),
+) -> Figure:  # fmt: skip
     """Median (thick) and 16/84 percentiles (thin) of m_i and each colour vs z."""
     fig, axes = plt.subplots(1, 4, figsize=(13, 3.2))
     for c, ax in enumerate(axes):
-        for pct, colour, ls, lab in ((pct_data, DATA_COLOUR, "-", "DES data"),
-                                     (pct_model, MODEL_COLOUR, "--", "model")):  # fmt: skip
+        for pct, colour, ls, lab in ((pct_data, DATA_COLOUR, "-", labels[0]),
+                                     (pct_model, MODEL_COLOUR, "--", labels[1])):  # fmt: skip
             ax.plot(z_centres, pct[:, c, 1], color=colour, ls=ls, lw=2, label=lab)
             ax.plot(z_centres, pct[:, c, 0], color=colour, ls=ls, lw=0.9)
             ax.plot(z_centres, pct[:, c, 2], color=colour, ls=ls, lw=0.9)
@@ -216,7 +227,7 @@ def fig_percentiles_vs_z(
 
 def fig_number_counts(
     counts_data: NDArray, counts_model: NDArray, mag_edges: NDArray, edges: NDArray,
-    n_per_slice: NDArray, title: str,
+    n_per_slice: NDArray, title: str, labels: tuple[str, str] = ("DES data", "model"),
 ) -> Figure:  # fmt: skip
     """Normalised m_i distributions per slice."""
     fig, axes = _grid(edges.size - 1)
@@ -229,13 +240,14 @@ def fig_number_counts(
         _slice_title(ax, edges[j], edges[j + 1], int(n_per_slice[j]))
     for ax in axes.flat[edges.size - 1 :]:
         ax.axis("off")
-    _legend_panel(axes.flat[edges.size - 1], title + "\nnormalised i-band counts")
+    _legend_panel(axes.flat[edges.size - 1], title + "\nnormalised i-band counts", labels)
     fig.tight_layout()
     return fig
 
 
 def fig_red_fraction(
     frac_data: NDArray, n_data: NDArray, frac_model: NDArray, edges: NDArray, title: str,
+    labels: tuple[str, str] = ("DES data", "model"),
 ) -> Figure:  # fmt: skip
     """Red fraction vs u′ quintile per slice; data with binomial error bars."""
     x = np.arange(frac_data.shape[1])
@@ -246,15 +258,33 @@ def fig_red_fraction(
         with np.errstate(invalid="ignore", divide="ignore"):
             err = np.sqrt(frac_data[j] * (1 - frac_data[j]) / n_data[j])
         ax.errorbar(x, frac_data[j], yerr=err, color=DATA_COLOUR, ls="-", lw=1.8, marker="o",
-                    ms=6, capsize=0, label="DES data")  # fmt: skip
+                    ms=6, capsize=0, label=labels[0])  # fmt: skip
         ax.plot(x, frac_model[j], color=MODEL_COLOUR, ls="--", lw=1.8, marker="s", ms=6,
-                label="model")  # fmt: skip
+                label=labels[1])  # fmt: skip
         ax.set_xticks(x, labels, fontsize=7)
         ax.set_xlabel("u′ (environment rank)", fontsize=8, color=TEXT_2)
         ax.set_ylabel("red fraction", fontsize=8, color=TEXT_2)
         _slice_title(ax, edges[j], edges[j + 1], int(n_data[j].sum()))
     for ax in axes.flat[edges.size - 1 :]:
         ax.axis("off")
-    _legend_panel(axes.flat[edges.size - 1], title + "\nred = fixed per-slice colour cut")
+    _legend_panel(axes.flat[edges.size - 1], title + "\nred = fixed per-slice colour cut", labels)
+    fig.tight_layout()
+    return fig
+
+
+def fig_nz(
+    z_edges: NDArray, nz_a: NDArray, nz_b: NDArray, title: str,
+    labels: tuple[str, str] = ("DES data", "simulation"),
+) -> Figure:  # fmt: skip
+    """Photo-z distributions (dN/dz per deg²) of two samples."""
+    fig, ax = plt.subplots(figsize=(6, 3.4))
+    ax.stairs(nz_a, z_edges, color=DATA_COLOUR, lw=1.8, ls="-", label=labels[0])
+    ax.stairs(nz_b, z_edges, color=MODEL_COLOUR, lw=1.8, ls="--", label=labels[1])
+    ax.set_xlabel("photo-z", fontsize=9, color=TEXT_2)
+    ax.set_ylabel("dN/dz per deg²", fontsize=9, color=TEXT_2)
+    ax.grid(color=GRID, lw=0.6)
+    ax.tick_params(colors=TEXT_2, labelsize=8)
+    ax.legend(frameon=False, fontsize=8, labelcolor=TEXT)
+    ax.set_title(title, fontsize=10, color=TEXT)
     fig.tight_layout()
     return fig

@@ -72,19 +72,31 @@ def photoz_mask(cat: Catalogue, cmap: ColumnMap, z_min: float, z_max: float) -> 
 
 
 def training_mask(
-    cat: Catalogue, cmap: ColumnMap, sel: SelectionConfig, env: EnvironmentConfig
+    cat: Catalogue,
+    cmap: ColumnMap,
+    sel: SelectionConfig,
+    env: EnvironmentConfig,
+    z_range: tuple[float, float] | None = None,
 ) -> NDArray[np.bool_]:
-    """All cuts for the colour-model (training) sample; see the module docstring."""
+    """All cuts for the colour-model (training) sample; see the module docstring.
+
+    ``z_range`` overrides the photo-z range (default: ``env.z_min``, ``env.z_max``).
+    """
     ok = valid_photometry(cat, cmap) & quality_mask(cat) & galaxy_mask(cat, sel)
     ok &= snr_mask(cat, sel.snr_min_i, sel.snr_min_grz)
     with np.errstate(invalid="ignore"):
         m_i = flux_to_mag(cat["flux_i"])
         ok &= (m_i > sel.mag_bright_i) & (m_i <= sel.fit_mag_limit_i)
-    return ok & photoz_mask(cat, cmap, env.z_min, env.z_max)
+    z_lo, z_hi = z_range if z_range is not None else (env.z_min, env.z_max)
+    return ok & photoz_mask(cat, cmap, z_lo, z_hi)
 
 
 def tracer_mask(
-    cat: Catalogue, cmap: ColumnMap, sel: SelectionConfig, env: EnvironmentConfig
+    cat: Catalogue,
+    cmap: ColumnMap,
+    sel: SelectionConfig,
+    env: EnvironmentConfig,
+    z_range: tuple[float, float] | None = None,
 ) -> NDArray[np.bool_]:
     """Density-tracer sample: valid, clean galaxies with m_i ≤ ``tracer_mag_limit_i``.
 
@@ -93,7 +105,8 @@ def tracer_mask(
     ok = valid_photometry(cat, cmap) & quality_mask(cat) & galaxy_mask(cat, sel)
     with np.errstate(invalid="ignore"):
         ok &= flux_to_mag(cat["flux_i"]) <= sel.tracer_mag_limit_i
-    return ok & photoz_mask(cat, cmap, env.z_min, env.z_max)
+    z_lo, z_hi = z_range if z_range is not None else (env.z_min, env.z_max)
+    return ok & photoz_mask(cat, cmap, z_lo, z_hi)
 
 
 def to_cond_phot(cat: Catalogue) -> tuple[NDArray[np.float64], NDArray[np.float64]]:

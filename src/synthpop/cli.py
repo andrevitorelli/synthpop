@@ -1,6 +1,6 @@
 """Command-line interface: ``synthpop fetch|density|fit|sample|validate``.
 
-``fetch``, ``density``, ``fit`` and ``validate`` are implemented; ``sample`` is Milestone 6.
+All stages are implemented; ``reference`` + ``sample`` apply the model to simulations.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ from pathlib import Path
 import numpy as np
 
 _STAGES = {
+    "compare": "DES vs simulated catalogue",
+    "reference": "DES reference for simulations",
     "fetch": "Milestone 3 (data fetch + clean)",
     "density": "Milestone 4 (environment)",
     "fit": "Milestone 5 (fit + validate on DES)",
@@ -56,6 +58,10 @@ def build_parser() -> argparse.ArgumentParser:
                 "--output-columns", nargs="+", default=None,
                 help="logical columns to write (default: all read columns)",
             )  # fmt: skip
+            p.add_argument(
+                "--photoz-range", type=float, nargs=2, metavar=("MIN", "MAX"), default=None,
+                help="override the photo-z range of the cuts (default: environment z range)",
+            )  # fmt: skip
         if name == "density":
             p.add_argument("--tracer", required=True, help="tracer sample parquet (from fetch)")
             p.add_argument("--mask", required=True, help="binary healsparse footprint mask")
@@ -79,10 +85,34 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--out-dir", required=True, help="directory for figures + summary")
             p.add_argument("--max-rows", type=int, default=500_000,
                            help="max galaxies per region used for the plots")  # fmt: skip
+        if name == "compare":
+            p.add_argument("--data", required=True, help="DES training parquet with env")
+            p.add_argument("--sim", required=True, help="simulated catalogue from `sample`")
+            p.add_argument("--reference", required=True, help="DES reference (.yaml)")
+            p.add_argument("--out-dir", required=True)
+            p.add_argument("--max-rows", type=int, default=500_000)
+        if name == "reference":
+            p.add_argument(
+                "--sample",
+                required=True,
+                help="population sample parquet (fetch --photoz-range 0 3)",
+            )
+            p.add_argument("--mask", required=True, help="binary healsparse footprint mask")
+            p.add_argument("--env-maps", required=True, help="env maps (.npz) from density")
+            p.add_argument("--out", required=True, help="output reference (.yaml)")
         if name == "sample":
-            p.add_argument("--map", required=True, help="target density map (FITS)")
-            p.add_argument("--galaxies", required=True, help="galaxy catalogue (parquet)")
-            p.add_argument("--out", required=True, help="output catalogue (parquet)")
+            p.add_argument("--model", required=True, help="fitted model (.npz)")
+            p.add_argument("--reference", required=True, help="DES reference (.yaml)")
+            p.add_argument("--galaxies", required=True, help="simulated catalogue (.fits/.parquet)")
+            p.add_argument(
+                "--footprint",
+                required=True,
+                help="simulation footprint: HEALPix RING map (.npy or .fits)",
+            )
+            p.add_argument("--out", required=True, help="output catalogue (.parquet)")
+            p.add_argument("--ra-col", default="RA")
+            p.add_argument("--dec-col", default="DEC")
+            p.add_argument("--z-col", default="Z", help="true-redshift column")
     return parser
 
 
@@ -117,7 +147,8 @@ def _fetch(args: argparse.Namespace) -> int:
     mask_fn = clean.training_mask if args.sample == "training" else clean.tracer_mask
 
     def select(chunk: dict) -> np.ndarray:
-        m = mask_fn(chunk, cmap, cfg.selection, cfg.environment)
+        z_range = tuple(args.photoz_range) if args.photoz_range else None
+        m = mask_fn(chunk, cmap, cfg.selection, cfg.environment, z_range=z_range)
         if args.ra_range or args.dec_range:
             m &= query.sky_box_mask(
                 chunk["ra"],
@@ -429,6 +460,223 @@ def _validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _reference(args: argparse.Namespace) -> int:
+    import pandas as pd
+    import yaml
+
+    from synthpop import reference as R
+    from synthpop.apply import footprint_area_deg2
+    from synthpop.config import load_config
+    from synthpop.data import query
+    from synthpop.environment.rank import EnvMaps
+    from synthpop.photometry import flux_to_mag
+
+    cfg = load_config(args.config)
+    sel = cfg.selection
+    df = pd.read_parquet(args.sample, columns=["ra", "dec", "photoz", "photoz_err", "flux_i"])
+    meta_path = Path(args.sample).with_name(Path(args.sample).stem + ".meta.yaml")
+    smeta = yaml.safe_load(meta_path.read_text())
+    keep = float(smeta["subsample"]["keep_fraction"])
+    m_i = flux_to_mag(df["flux_i"].to_numpy())
+    pop = (m_i > sel.mag_bright_i) & (m_i <= sel.mag_limit_i)
+    inside = query.mask_contains(args.mask, df["ra"].to_numpy(), df["dec"].to_numpy())
+    use = pop & inside
+    z, sig = df["photoz"].to_numpy()[use], df["photoz_err"].to_numpy()[use]
+
+    maps = EnvMaps.load(args.env_maps)
+    frac = np.zeros(12 * maps.nside**2)
+    frac[maps.pix] = maps.frac
+    area = footprint_area_deg2(frac)
+    env_meta = yaml.safe_load(Path(args.env_maps).with_name(
+        Path(args.env_maps).stem + ".meta.yaml").read_text())  # fmt: skip
+
+    z_edges = np.round(np.arange(0.0, 2.0 + 1e-9, 0.02), 10)
+    counts, _ = np.histogram(z, bins=z_edges)
+    nz_phot = counts / keep / area / np.diff(z_edges)  # dN/dz per deg²
+    sz_edges = np.round(np.arange(0.0, 2.0 + 1e-9, 0.1), 10)
+    model = R.PhotoZErrorModel(sz_edges, R.QUANTILE_LEVELS, R.sigma_quantiles(z, sig, sz_edges))
+    centres = 0.5 * (z_edges[1:] + z_edges[:-1])
+    kern = model.kernel(centres, z_edges)
+    nz_true, pred = R.deconvolve_nz(nz_phot, kern)
+    closure = float(np.sum(np.abs(pred - nz_phot)) / np.sum(nz_phot))  # integrated |Δ| / total
+    in_win = (centres >= cfg.environment.z_min) & (centres < cfg.environment.z_max)
+    ref = R.Reference(
+        z_edges=z_edges.tolist(),
+        nz_phot_deg2=nz_phot.tolist(),
+        nz_true_deg2=nz_true.tolist(),
+        sigma_z_edges=sz_edges.tolist(),
+        sigma_levels=R.QUANTILE_LEVELS.tolist(),
+        sigma_quantiles=model.quantiles.tolist(),
+        tracer_slice_edges=[s["z_range"][0] for s in env_meta["slices"]]
+        + [env_meta["slices"][-1]["z_range"][1]],
+        tracer_density_deg2=[s["n_tracers"] / area for s in env_meta["slices"]],
+        area_deg2=area,
+        population={
+            "mag_bright_i": sel.mag_bright_i, "mag_limit_i": sel.mag_limit_i,
+            "density_deg2_all_z": float(use.sum() / keep / area),
+            "density_deg2_in_env_range": float(np.sum(nz_phot[in_win] * np.diff(z_edges)[in_win])),
+        },
+        provenance={
+            "sample": str(Path(args.sample).resolve()), "keep_fraction": keep,
+            "mask": str(Path(args.mask).resolve()), "env_maps": str(Path(args.env_maps).resolve()),
+            "deconvolution": {"method": "Richardson-Lucy", "n_iter": 100,
+                              "integrated_closure_error": closure},
+            "caveats": ["photo-z errors from DNF_ZSIGMA (DNF's own estimate, uncalibrated here)",
+                        "error model ignores the magnitude dependence of DNF_ZSIGMA"],
+            "config": {"version": cfg.version, "hash": cfg.hash}, "code_git_sha": _git_sha(),
+        },
+    )  # fmt: skip
+    ref.save(args.out)
+    print(f"population: {use.sum():,} galaxies in mask ({area:.1f} deg^2, keep {keep}); "
+          f"density {ref.population['density_deg2_all_z']:.0f} deg^-2; "
+          f"deconvolution closure error {closure:.3%} -> {args.out}")  # fmt: skip
+    return 0
+
+
+def _read_catalogue(path: str) -> dict[str, np.ndarray]:
+    """Read a FITS (first table HDU) or parquet catalogue into column arrays."""
+    if path.endswith((".fits", ".fit", ".fits.gz")):
+        from astropy.table import Table
+
+        t = Table.read(path)
+        cols = {c: np.asarray(t[c]) for c in t.colnames}
+        # FITS is big-endian; pyarrow (parquet output) only accepts native byte order.
+        return {c: a.astype(a.dtype.newbyteorder("="), copy=False) for c, a in cols.items()}
+    import pandas as pd
+
+    df = pd.read_parquet(path)
+    return {c: df[c].to_numpy() for c in df.columns}
+
+
+def _sample(args: argparse.Namespace) -> int:
+    import healpy as hp
+
+    from synthpop.apply import assign_photometry, footprint_area_deg2, output_columns
+    from synthpop.config import load_config
+    from synthpop.data import query
+    from synthpop.model.cgmm import ConditionalGMM
+    from synthpop.reference import Reference
+
+    cfg = load_config(args.config)
+    nside = cfg.environment.nside
+    vis = (
+        np.load(args.footprint) if args.footprint.endswith(".npy") else hp.read_map(args.footprint)
+    )
+    vis = np.asarray(vis, dtype=np.float64)
+    vis = np.where(np.isfinite(vis) & (vis > 0), vis, 0.0)
+    frac = hp.ud_grade(vis, nside) if hp.npix2nside(vis.size) != nside else vis
+    cat = _read_catalogue(args.galaxies)
+    model = ConditionalGMM.load(args.model)
+    ref = Reference.load(args.reference)
+    rng = np.random.default_rng(cfg.seeds.sample)
+    a = assign_photometry(cat[args.ra_col], cat[args.dec_col], cat[args.z_col], frac, model, ref,
+                          cfg, rng)  # fmt: skip
+    out_cols = {**cat, **output_columns(a)}
+    n = a.has_phot.size
+    meta = {
+        "product": "simulated catalogue with synthpop photometry",
+        "galaxies": str(Path(args.galaxies).resolve()),
+        "footprint": str(Path(args.footprint).resolve()),
+        "footprint_area_deg2": footprint_area_deg2(frac),
+        "model": str(Path(args.model).resolve()),
+        "reference": str(Path(args.reference).resolve()),
+        "magnitudes": "dereddened DES AB (BDF-like), fluxes on ZERO_POINT = 30",
+        "mag_limit_i": cfg.selection.mag_limit_i, "mag_bright_i": cfg.selection.mag_bright_i,
+        "counts": {"n_galaxies": n, "n_with_photometry": int(a.has_phot.sum()),
+                   "n_tracers": int(a.is_tracer.sum())},
+        "tracer_density_ratio_per_slice": np.round(a.tracer_density_ratio, 3).tolist(),
+        "config": {"version": cfg.version, "hash": cfg.hash},
+        "code_git_sha": _git_sha(),
+        "caveats": [*CAVEATS, "photo-z drawn from the DES DNF_ZSIGMA error model; photometry "
+                              "is conditioned on that photo-z, not on the true redshift"],
+    }  # fmt: skip
+    query.write_parquet_with_meta(out_cols, args.out, meta)
+    print(f"{n:,} galaxies, {int(a.has_phot.sum()):,} with photometry, "
+          f"{int(a.is_tracer.sum()):,} tracers -> {args.out}")  # fmt: skip
+    return 0
+
+
+def _compare(args: argparse.Namespace) -> int:
+    import pandas as pd
+    import yaml
+
+    from synthpop import validate as V
+    from synthpop.config import load_config
+    from synthpop.environment.density import slice_edges
+    from synthpop.photometry import pack_phot
+    from synthpop.reference import Reference
+
+    cfg = load_config(args.config)
+    sel = cfg.selection
+    rng = np.random.default_rng(cfg.seeds.sample)
+    edges = slice_edges(cfg.environment)
+    z_fine = np.round(np.arange(cfg.environment.z_min, cfg.environment.z_max + 1e-9, 0.05), 10)
+    mag_edges = np.linspace(sel.mag_bright_i, sel.mag_limit_i, 36)
+    out = Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    labels = ("DES", "GLASS + synthpop")
+
+    d = _load_env_sample(args.data)
+    pop = (d["phot"][:, 0] > sel.mag_bright_i) & (d["phot"][:, 0] <= sel.mag_limit_i)
+    sim = pd.read_parquet(args.sim)
+    sim = sim[sim["HAS_PHOT"].to_numpy()]
+    s_phot = pack_phot(sim[["MAG_G", "MAG_R", "MAG_I", "MAG_Z"]].to_numpy())
+    s_z, s_env = sim["Z_PHOT"].to_numpy(), sim["ENV"].to_numpy()
+
+    def cap(n):
+        return np.sort(rng.choice(n, min(n, args.max_rows), replace=False))
+
+    di = np.flatnonzero(pop)[cap(int(pop.sum()))]
+    si = cap(len(s_z))
+    dz, dp, de = d["z"][di], d["phot"][di], d["env"][di]
+    sz, sp, se = s_z[si], s_phot[si], s_env[si]
+    figs = {
+        "colour_gr_ri": V.fig_colour_colour(dz, dp, sp, edges, (1, 2), "closure", sz, labels),
+        "colour_ri_iz": V.fig_colour_colour(dz, dp, sp, edges, (2, 3), "closure", sz, labels),
+    }
+    pd_, ps_ = V.percentiles_vs_z(dz, dp, z_fine), V.percentiles_vs_z(sz, sp, z_fine)
+    figs["percentiles_vs_z"] = V.fig_percentiles_vs_z(
+        0.5 * (z_fine[1:] + z_fine[:-1]), pd_, ps_, "closure", labels
+    )
+    cd, cs = (
+        V.number_counts(dp[:, 0], dz, edges, mag_edges),
+        V.number_counts(sp[:, 0], sz, edges, mag_edges),
+    )
+    n_slice = np.array([(V.slice_index(dz, edges) == j).sum() for j in range(edges.size - 1)])
+    figs["number_counts"] = V.fig_number_counts(cd, cs, mag_edges, edges, n_slice, "closure",
+                                                labels)  # fmt: skip
+    fd, nd = V.red_fraction_vs_env(dp, dz, de, edges, cfg.validation.red_cuts)
+    fs, ns = V.red_fraction_vs_env(sp, sz, se, edges, cfg.validation.red_cuts)
+    figs["red_fraction_vs_env"] = V.fig_red_fraction(fd, nd, fs, edges, "closure", labels)
+
+    ref = Reference.load(args.reference)
+    smeta = yaml.safe_load(Path(args.sim).with_name(Path(args.sim).stem + ".meta.yaml").read_text())
+    area = float(smeta["footprint_area_deg2"])
+    ze = np.asarray(ref.z_edges)
+    nz_sim = np.histogram(s_z, bins=ze)[0] / area / np.diff(ze)
+    figs["nz_phot"] = V.fig_nz(ze, np.asarray(ref.nz_phot_deg2), nz_sim,
+                               "population n(z_phot)", labels)  # fmt: skip
+    for name, fig in figs.items():
+        fig.savefig(out / f"{name}.png", dpi=130)
+        V.plt.close(fig)
+    in_win = (0.5 * (ze[1:] + ze[:-1]) >= edges[0]) & (0.5 * (ze[1:] + ze[:-1]) < edges[-1])
+    summary = {
+        "data": str(Path(args.data).resolve()), "sim": str(Path(args.sim).resolve()),
+        "density_deg2_in_env_range": {
+            "des": float(np.sum(np.asarray(ref.nz_phot_deg2)[in_win] * np.diff(ze)[in_win])),
+            "sim_with_photometry": float(len(s_z) / area)},
+        "red_fraction_des": np.round(fd, 4).tolist(), "red_fraction_sim": np.round(fs, 4).tolist(),
+        "red_fraction_n_des": nd.tolist(), "red_fraction_n_sim": ns.tolist(),
+        "median_colours_des": np.round(pd_[:, 1:, 1], 4).tolist(),
+        "median_colours_sim": np.round(ps_[:, 1:, 1], 4).tolist(),
+        "config": {"version": cfg.version, "hash": cfg.hash}, "code_git_sha": _git_sha(),
+    }  # fmt: skip
+    with open(out / "summary.yaml", "w") as fh:
+        yaml.safe_dump(summary, fh, sort_keys=False)
+    print(f"closure figures + summary.yaml -> {out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the ``synthpop`` console script."""
     args = build_parser().parse_args(argv)
@@ -440,6 +688,12 @@ def main(argv: list[str] | None = None) -> int:
         return _fit(args)
     if args.command == "validate":
         return _validate(args)
+    if args.command == "reference":
+        return _reference(args)
+    if args.command == "compare":
+        return _compare(args)
+    if args.command == "sample":
+        return _sample(args)
     print(
         f"synthpop {args.command}: not implemented yet ({_STAGES[args.command]})", file=sys.stderr
     )
