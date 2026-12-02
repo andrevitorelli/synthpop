@@ -23,3 +23,6 @@ htmlcov/
 # Local settings / credentials
 .claude/settings.local.json
 .env
+
+# Local working notes (cluster-specific; not part of the repository)
+HANDOFF.md
